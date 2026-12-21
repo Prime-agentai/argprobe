@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from argprobe import baseline, classify
+from argprobe.model import CommandSpec, Finding, Option
+from argprobe.probes import UNKNOWN_FLAG, _value_argv, make_typo, plan_command
+from argprobe.rules import RULES, at_least, fix_hint, severity_for
+from argprobe.runner import Runner
+
+PY_TB = 'Traceback (most recent call last):\n  File "x.py", line 3, in <module>\nValueError: bad int\n'
+RUST = "thread 'main' panicked at src/main.rs:4:5:\ncalled `Result::unwrap()` on an `Err` value\nnote: run with RUST_BACKTRACE=1\n"
+GO = "panic: runtime error: index out of range [1] with length 1\n\ngoroutine 1 [running]:\nmain.main()\n"
+NODE = "TypeError: Cannot read properties of undefined\n    at main (/app/cli.js:3:9)\n    at Object.<anonymous> (/app/cli.js:9:1)\n"
+JAVA = 'Exception in thread "main" java.lang.NumberFormatException: For input string: "abc"\n\tat Main.main(Main.java:3)\n'
+
+
+@pytest.mark.parametrize(
+    "out,code,kind,summary",
+    [
+        (PY_TB, 1, "python", "ValueError: bad int"),
+        (RUST, 101, "rust", "panicked at"),
+        (GO, 2, "go", "panic: runtime error"),
+        (NODE, 1, "node", "TypeError: Cannot read"),
+        (JAVA, 1, "java", "Exception in thread"),
+        ("", -11, "SIGSEGV", "killed by SIGSEGV"),
+    ],
+)
+def test_crash_detection(out: str, code: int, kind: str, summary: str) -> None:
+    assert classify.crash_kind(out, code) == kind
+    assert summary in classify.crash_summary(out, kind)
+
+
+def test_usage_errors_are_not_crashes() -> None:
+    out = "usage: x [-h] [--n N]\nx: error: argument --n: invalid int value: 'abc'\n"
+    assert classify.crash_kind(out, 2) is None
+    assert classify.crash_kind("Error: unknown flag: --nope\n", 1) is None
+
+
+def test_looks_like_help_and_names_token() -> None:
+    help_text = "Tool does things.\n\nOptions:\n  --a  first\n  --b  second\n"
+    assert classify.looks_like_help(help_text + "\n", help_text)
+    assert classify.looks_like_help("usage: x [-h]\n", "")
+    assert not classify.looks_like_help('[{"id": 1}]\n', help_text)
+    assert classify.names_token("error: unknown option '--argprobe-no-such-flag'", UNKNOWN_FLAG)
+    assert classify.names_token("Unknown argument: argprobe-no-such-flag", UNKNOWN_FLAG)
+    assert not classify.names_token("error: bad input", UNKNOWN_FLAG)
+
+
+def test_make_typo_avoids_real_flags_and_prefixes() -> None:
+    assert make_typo("--query", {"--query"}) == "--queery"
+    t = make_typo("--limit", {"--limit", "--limmit"})
+    assert t is not None and t not in {"--limit", "--limmit"}
+    assert make_typo("--ab", {"--ab"}) is None
+    # never a prefix of a real flag (argparse abbreviations would accept it)
+    assert not any(e.startswith(make_typo("--fo", {"--fo", "--foo"}) or "x") for e in {"--fo", "--foo"})
+
+
+def test_value_argv_forms() -> None:
+    assert _value_argv(Option(("--n",), "N", "int"), "-1") == ("--n", "-1")
+    assert _value_argv(Option(("--color",), "WHEN", "choice", ("a", "b"), equals=True), "x") == ("--color=x",)
+    assert _value_argv(Option(("-n",), "NUM", "int"), "abc") == ("-n", "abc")
+    assert _value_argv(Option(("-n",), "NUM", "int"), "-1") is None
+
+
+def test_plan_command_shapes() -> None:
+    spec = CommandSpec(
+        path=("search",),
+        options=[
+            Option(("--limit",), "N", "int"),
+            Option(("--name",), "NAME", "string"),
+            Option(("--mode",), "{a,b}", "choice", ("a", "b")),
+            Option(("--config",), "FILE", "path"),
+            Option(("--out",), "FILE", "path"),
+            Option(("--offset",), "N", "int"),
+        ],
+    )
+    probes = plan_command(spec, ("cli",), ("x",), typos=2)
+    argvs = [p.argv for p in probes]
+    assert argvs[0] == ("cli", "search", "x")
+    assert argvs[1] == ("cli", "search", UNKNOWN_FLAG, "x")
+    assert sum(p.kind == "typo" for p in probes) == 2
+    assert ("cli", "search", "--limit", "-1", "x") in argvs  # numeric name: negative probed
+    assert ("cli", "search", "--offset", "-1", "x") not in argvs  # offset may be negative
+    assert ("cli", "search", "--config", "argprobe-missing/nope.json", "x") in argvs
+    assert not any("--out" in a and "argprobe-missing/nope.json" in a for a in argvs)  # output path
+    assert ("cli", "search", "--mode", "argprobe-not-a-choice", "x") in argvs
+    assert not any(a[2] == "--name" for a in argvs if len(a) > 3)
+
+
+def test_rules_table() -> None:
+    assert severity_for("non-number-accepted", inferred=True) == "warn"
+    assert severity_for("crash", inferred=False) == "error"
+    assert at_least("error", "warn") and not at_least("info", "warn") and not at_least("error", "never")
+    assert fix_hint("invalid-choice-accepted", "click") == "use type=click.Choice([...])"
+    assert fix_hint("crash", "cobra")  # falls back to the generic hint
+    for r in RULES.values():
+        assert r.fix.get("generic") or len(r.fix) >= 2, r.id
+
+
+def test_runner_timeout_and_launch_error(tmp_path: Path) -> None:
+    r = Runner(tmp_path, timeout=1.0)
+    slow = r.run((sys.executable, "-c", "import time; time.sleep(30)"))
+    assert slow.timed_out and slow.code is None and slow.seconds < 10
+    missing = r.run(("argprobe-definitely-not-a-command",))
+    assert missing.launch_error and missing.code is None
+    stdin = r.run((sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"))
+    assert stdin.out.strip() == "''"
+
+
+def test_runner_isolates_home_and_maps_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "src" / "show.py"
+    script.parent.mkdir()
+    script.write_text("import os, json; print(json.dumps([os.environ['HOME'], os.getcwd()]))\n")
+    monkeypatch.chdir(tmp_path)
+    r = Runner(tmp_path / "scratch", timeout=10)
+    r.map_paths((sys.executable, "src/show.py"))
+    home, cwd = json.loads(r.run((sys.executable, "src/show.py")).out)
+    assert home != os.path.expanduser("~") and "scratch" in home
+    assert Path(cwd).resolve() == (tmp_path / "scratch" / "cwd").resolve()
+    real = Runner(tmp_path / "scratch2", isolate_home=False)
+    assert real.env.get("HOME") == os.environ.get("HOME")
+
+
+def test_baseline_roundtrip_and_errors(tmp_path: Path) -> None:
+    f1 = Finding("crash", "error", ("a",), ("x", "a"), "--n", "abc", "d", 1)
+    f2 = Finding("hang", "error", ("a",), ("x", "a"), "--n", "-1", "d", None)
+    path = tmp_path / "b.json"
+    baseline.save(path, [f1])
+    known = baseline.load(path)
+    fresh, suppressed = baseline.split([f1, f2], known)
+    assert fresh == [f2] and suppressed == 1
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"format": 2, "known": []}')
+    with pytest.raises(baseline.BaselineError):
+        baseline.load(bad)
+    bad.write_text("not json")
+    with pytest.raises(baseline.BaselineError):
+        baseline.load(bad)
+    with pytest.raises(baseline.BaselineError):
+        baseline.load(tmp_path / "missing.json")
+
+
+def test_options_set_by_fill_are_probed_after_it() -> None:
+    spec = CommandSpec(path=("gate",), options=[Option(("--max",), "MAX", "float"), Option(("--age",), "N", "int")])
+    argvs = [p.argv for p in plan_command(spec, ("wm",), ("--max", "80"), typos=2)]
+    assert ("wm", "gate", "--max", "80", "--max", "nan") in argvs
+    assert ("wm", "gate", "--age", "nan", "--max", "80") in argvs
+    assert not any(a[2:4] == ("--max", "nan") for a in argvs)
+    behind_dashes = [p.argv for p in plan_command(spec, ("wm",), ("--max", "80", "--", "x"), typos=2)]
+    assert not any("nan" in a and a.index("--max") != 2 for a in behind_dashes if "--max" in a[2:3])
+    assert not any(a[-1] == "nan" for a in behind_dashes)

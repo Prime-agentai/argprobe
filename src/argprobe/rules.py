@@ -1,0 +1,144 @@
+"""The rules argprobe checks, with why each matters to an agent and how to fix it."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+SEVERITIES = ("error", "warn", "info")
+_DOWN = {"error": "warn", "warn": "info", "info": "info"}
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    severity: str
+    title: str
+    why: str
+    fix: dict[str, str]
+
+
+def _r(id: str, severity: str, title: str, why: str, **fix: str) -> Rule:
+    return Rule(id, severity, title, why, fix)
+
+
+RULES: dict[str, Rule] = {
+    r.id: r
+    for r in [
+        _r(
+            "unknown-flag-accepted", "error",
+            "An unknown flag exits 0: the flag is dropped and the command runs anyway.",
+            "An agent that guesses a flag name gets a success exit code for work it did not "
+            "ask for (AXI principle 6: unknown flags fail loud).",
+            argparse="use parse_args(), not parse_known_args(), and do not catch SystemExit",
+            click="do not set ignore_unknown_options / allow_extra_args on the command",
+            clap="remove allow_external_subcommands / trailing_var_arg catch-alls on this command",
+            cobra="do not set FParseErrWhitelist.UnknownFlags or DisableFlagParsing",
+            commander="remove .allowUnknownOption() and .allowExcessArguments()",
+            generic="reject any argv token that starts with '-' and is not a declared flag",
+        ),
+        _r(
+            "typo-flag-accepted", "error",
+            "A one-letter typo of a real flag exits 0.",
+            "`--querry x` running an unfiltered query is the AXI #229 failure: the agent reads "
+            "the result as filtered.",
+            argparse="same fix as unknown-flag-accepted; also consider allow_abbrev=False",
+            generic="match flags exactly; never by substring or prefix",
+        ),
+        _r(
+            "invalid-choice-accepted", "error",
+            "A value outside the option's listed choices exits 0.",
+            "`--transparency transparnt` reporting success and changing nothing is how agents "
+            "silently lose writes.",
+            argparse="add choices=[...] to add_argument",
+            click="use type=click.Choice([...])",
+            clap="use value_parser([...]) or a ValueEnum",
+            cobra="validate in PreRunE and return an error naming the allowed values",
+            commander="use new Option(...).choices([...])",
+            generic="validate against the allowed set and exit non-zero naming the choices",
+        ),
+        _r(
+            "non-number-accepted", "error",
+            "A non-number (`abc`) for a numeric option exits 0.",
+            "The value was ignored or defaulted; the agent's limit/timeout never applied.",
+            argparse="add type=int (or a validator function) to add_argument",
+            click="use type=int or click.IntRange(...)",
+            clap="use value_parser!(u32) or a typed field",
+            cobra="declare the flag with IntVar/DurationVar instead of StringVar",
+            commander="add an argParser that throws InvalidArgumentError",
+            generic="parse the number up front and exit 2 with a message on failure",
+        ),
+        _r(
+            "non-finite-accepted", "warn",
+            "`nan`, `inf` or `1e999` for a numeric option exits 0.",
+            "Python's float() accepts these; a timeout of nan never fires and a budget of inf "
+            "never stops.",
+            argparse="type=finite_float where finite_float rejects math.isfinite(x) == False",
+            click="use click.FloatRange(min, max) (it rejects nan)",
+            generic="check math.isfinite / Number.isFinite after parsing",
+        ),
+        _r(
+            "negative-accepted", "info",
+            "`-1` for a count/limit/timeout-style option exits 0.",
+            "Sometimes -1 means 'unlimited' on purpose; often it is a slice like items[:-1] "
+            "that silently drops the last item. Informational.",
+            argparse="type=positive_int / non_negative_int validators",
+            click="click.IntRange(min=0)",
+            generic="validate the range and document any sentinel value",
+        ),
+        _r(
+            "missing-file-accepted", "warn",
+            "An input path that does not exist exits 0.",
+            "A typo'd path read as an empty input reports a clean, empty result: the agent "
+            "concludes there is nothing there.",
+            argparse="check Path(x).exists() in a type= validator, or open with argparse.FileType",
+            click="use click.Path(exists=True)",
+            generic="fail with 'no such file: <path>' before doing any work",
+        ),
+        _r(
+            "required-not-enforced", "error",
+            "Help marks an option required, but the command exits 0 without it.",
+            "The command ran with a missing input instead of saying what it needs.",
+            argparse="add required=True to add_argument",
+            click="add required=True to the option",
+            generic="check required inputs before doing any work",
+        ),
+        _r(
+            "crash", "error",
+            "A probe made the CLI crash (traceback, panic, fatal signal) instead of printing "
+            "a usage error.",
+            "A stack trace costs an agent hundreds of tokens and still does not say which "
+            "argument was wrong.",
+            generic="validate the argument at parse time and exit 2 with a one-line message",
+        ),
+        _r(
+            "hang", "error",
+            "A probe kept the CLI running past the timeout with stdin closed, while the plain "
+            "command returns.",
+            "An agent's tool call blocks until its own timeout; usually a prompt or a retry "
+            "loop on a bad value (AXI: no interactive prompts).",
+            generic="never prompt when stdin is not a TTY; bound every retry loop",
+        ),
+        _r(
+            "unknown-flag-unnamed", "warn",
+            "The error for an unknown flag does not name the flag.",
+            "The agent cannot tell which of its arguments to fix.",
+            generic="print `unknown flag: --x` (and the closest real flag, if any)",
+        ),
+    ]
+}
+
+
+def severity_for(rule: str, inferred: bool) -> str:
+    sev = RULES[rule].severity
+    return _DOWN[sev] if inferred else sev
+
+
+def fix_hint(rule: str, style: str) -> str:
+    fixes = RULES[rule].fix
+    return fixes.get(style) or fixes.get("generic", "")
+
+
+def at_least(severity: str, threshold: str) -> bool:
+    if threshold == "never":
+        return False
+    return SEVERITIES.index(severity) <= SEVERITIES.index(threshold)
