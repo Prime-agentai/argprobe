@@ -36,7 +36,7 @@ _GENERIC_META = {"string", "str", "text", "value", "val", "arg", "args", "string
 
 _INT_NAME = re.compile(
     r"(?:^|[-_])(limit|count|max|min|jobs|workers|threads|retries|retry|depth|top|size|port|"
-    r"num|number|page|per[-_]page|width|height|lines|tail|head|days|hours|batch|concurrency|"
+    r"num|number|page|per[-_]page|width|height|lines|days|hours|batch|concurrency|"
     r"parallel|parallelism|attempts|retention|keep|capacity|backlog|n)(?:$|[-_])",
     re.I,
 )

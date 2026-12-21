@@ -89,7 +89,9 @@ def looks_like_usage_error(out: str) -> bool:
 _FAILURE = re.compile(
     r"fatal:|\berror\b|not a git repository|auth login|please (run|provide|specify|set)|"
     r"permission denied|not logged in|log in|could not|cannot|can't|unable to|\bfailed\b|"
-    r"no such|not found|does not exist|traceback|exception|missing|required|invalid",
+    r"no such|not found|does not exist|traceback|exception|missing|required|invalid|"
+    r"authenticat|unauthori[sz]ed|forbidden|credential|\btoken\b|_TOKEN\b|sign in|to get started|"
+    r"environment variable|not configured|connection refused|network is unreachable|denied",
     re.I,
 )
 

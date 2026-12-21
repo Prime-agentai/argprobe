@@ -43,7 +43,7 @@ _VALUE_PROBES: dict[str, list[tuple[str, str]]] = {
 }
 _NEGATIVE_NAMES = re.compile(
     r"limit|count|max|min|jobs|workers|threads|retries|retry|depth|top|size|port|num|page|width|"
-    r"height|lines|tail|head|timeout|interval|delay|ttl|budget|batch|concurrency|attempts|wait|days|hours|"
+    r"height|lines|timeout|interval|delay|ttl|budget|batch|concurrency|attempts|wait|days|hours|"
     r"every|period|retention|keep|capacity|ms|secs?|minutes",
     re.I,
 )

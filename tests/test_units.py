@@ -155,3 +155,21 @@ def test_options_set_by_fill_are_probed_after_it() -> None:
     behind_dashes = [p.argv for p in plan_command(spec, ("wm",), ("--max", "80", "--", "x"), typos=2)]
     assert not any("nan" in a and a.index("--max") != 2 for a in behind_dashes if "--max" in a[2:3])
     assert not any(a[-1] == "nan" for a in behind_dashes)
+
+
+def test_environment_failures_are_never_verdicts() -> None:
+    # Real gh output when not logged in, locally and inside GitHub Actions (CI run 50751751543).
+    local = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+    actions = "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable. Example:\n  env:\n    GH_TOKEN: ${{ github.token }}\n"
+    git = "fatal: not a git repository (or any of the parent directories): .git\n"
+    for out in (local, actions, git):
+        assert classify.looks_like_failure(out), out
+    assert not classify.looks_like_failure("windowmeter gate: 5-hour window unknown (no sample; --max-age 15m)\n")
+    assert not classify.looks_like_failure("FAIL 0e5a3c1d: 3 cache break(s), extra $1.03\n")
+
+
+def test_branch_style_names_are_not_numbers() -> None:
+    from argprobe.helpparse import parse_help
+
+    o = {x.name: x for x in parse_help("Options:\n  -H, --head string   Filter by head branch\n  --tail TAIL   x\n").options}
+    assert o["--head"].kind == "string" and o["--tail"].kind == "string"

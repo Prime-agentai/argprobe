@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe gh issue list and gh pr list
+      - name: Probe gh issue list and gh pr list (not logged in, so every probe must come back masked, not as a finding)
         run: |
-          PYTHONPATH=src python3 -m argprobe --only 'issue list' --only 'pr list' -- gh | tee gh.txt
+          set -o pipefail
+          PYTHONPATH=src python3 -m argprobe --fail-on warn --only 'issue list' --only 'pr list' -- gh | tee gh.txt

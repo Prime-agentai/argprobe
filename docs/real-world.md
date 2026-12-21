@@ -65,7 +65,7 @@ commands) in 62.
 | pip 24.0 (`list`, `show`, `freeze`, `check`) | 51 | 1 / 8 / 6 | **replayed**: `pip freeze --requirement <missing>` prints a full `FileNotFoundError` traceback (exit 2); `pip list --path <missing>` exits 0 with empty output; `pip list --timeout nan` exits 0 |
 | git 2.43.0 (`log`, `status`, `branch`, run inside a repo) | 24 | 2 / 4 / 0 | **replayed**: `git log --skip=abc` and `git status --find-renames=abc` exit 0. `git branch --abbrev=abc` is rejected, and argprobe agrees |
 | pytest (root) | 26 | 0 / 0 / 5 | info only: `--maxfail=-1`, `--durations-min=nan` give the same "no tests ran" answer as the plain run (not replayed) |
-| gh (6 read-only subcommands, not logged in) | 85 | 0 / 0 / 0 | 73 probes masked: every plain run stops at "gh auth login" |
+| gh (6 read-only subcommands, not logged in) | 81 | 0 / 0 / 0 | 69 probes masked: every plain run stops at "gh auth login" |
 | uv 0.11.7 (depth 1) | 136 | 0 / 0 / 0 | 97 masked (subcommands need arguments); state-changing leaves skipped |
 | mypy (root) | 13 | 0 / 0 / 0 | 11 masked (no files given) |
 | node 22 (root) | 4 | 0 / 0 / 0 | |
@@ -87,6 +87,17 @@ non-zero exit) took those environment failures for verdicts. Since then:
 
 After the fix, the gh run above has 0 findings and the git run (inside a repo) has only the
 replayed ones.
+
+A second false-positive batch showed up in our own CI. Inside GitHub Actions, gh's
+not-logged-in message is different ("set the GH_TOKEN environment variable"), and it slipped
+past the failure filter: 6 findings on `gh issue list` / `gh pr list` (CI run 50751751543).
+Two causes, both fixed:
+- the filter missed the wording; auth/token/credential/environment-variable phrasing is now
+  covered;
+- `--head` was guessed numeric from its name, but in gh it is a branch; `head`/`tail` are no
+  longer numeric names.
+
+That CI job now fails the build if argprobe reports anything on unauthenticated gh.
 
 ## 4. Reproduce
 
