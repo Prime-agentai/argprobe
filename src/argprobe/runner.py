@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -87,7 +88,7 @@ class Runner:
     def _run(self, argv: tuple[str, ...], limit: float) -> Run:
         start = time.monotonic()
         kwargs: dict[str, object] = {}
-        if os.name == "posix":
+        if sys.platform != "win32":
             kwargs["start_new_session"] = True
         try:
             proc = subprocess.Popen(  # noqa: S603 - running the target is the point
@@ -117,9 +118,9 @@ class Runner:
 
 
 def _kill(proc: subprocess.Popen[bytes]) -> None:
-    if os.name == "posix":
+    if sys.platform != "win32":
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # the target and anything it spawned
             return
         except (ProcessLookupError, PermissionError):
             pass
