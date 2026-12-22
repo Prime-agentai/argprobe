@@ -93,6 +93,8 @@ rejection proves nothing. argprobe reports those probes as **masked** and tells 
 | `non-finite-accepted` | warn | `nan` / `inf` / `1e999` for a numeric option exits 0 |
 | `missing-file-accepted` | warn | an input path that does not exist exits 0 |
 | `unknown-flag-unnamed` | warn | the error for an unknown flag does not name the flag |
+| `bad-date-accepted` | warn | a non-date for a `--since`/`--before`-style option exits 0 |
+| `flag-order-ignored` | error | an option given before the subcommand is accepted, but rejected after it (the subcommand's default overwrote it) |
 | `negative-accepted` | info | `-1` for a count/limit/timeout-style option exits 0 |
 
 A finding is reported one severity lower in two cases:
@@ -155,16 +157,16 @@ systems. `--plan` shows exactly what would run.
 
 ## Limits (measured in [docs/real-world.md](docs/real-world.md))
 
-- Free-text options are not value-probed (`--since 0d`, `--project <typo>`).
+- Free-text options are probed only when the name says "date or age" (`--since`, `--before`,
+  `--older-than`, ...). `--project <typo>` and other names are not.
 - Options declared only in code, never in `--help`, are invisible to it.
-- Global flags silently overwritten by a subcommand's defaults are not detected yet.
+- The flag-order probe covers an option declared on both the parent and the subcommand with a
+  value kind argprobe can reject (number, choice, input path); other shapes are not compared.
 - Commands that need real context (a server, a login, a repo) are masked until you give
   that context with `--fill`, `--cwd` or `--real-home`.
 
 ## Roadmap
 
-- `string` probes for date/duration-shaped options (`--since 0d`, `99999999999d`).
-- A global-flag-ordering probe (`mycli --root X sub` vs `mycli sub --root X`).
 - Short-option negative probes using the parser style to pick `-n-1` vs `-n -1`.
 - `argprobe.toml` for per-command fills and ignores, and a reusable GitHub Action.
 - An AXI conformance profile (structured errors, no prompts, exit codes) for the AXI catalog.

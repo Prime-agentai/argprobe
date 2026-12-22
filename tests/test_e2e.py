@@ -162,3 +162,29 @@ def test_gate_style_nonzero_verdict_is_a_baseline(probe_json) -> None:
     assert not any(f["rule"] == "unknown-flag-accepted" for f in data["findings"])
     detail = next(f["detail"] for f in data["findings"] if f["value"] == "nan")
     assert detail.startswith("exit 3:")
+
+
+ORDER_EXPECTED = {
+    ("crash", "report", "--since"),
+    ("bad-date-accepted", "report", "--since"),
+    ("flag-order-ignored", "report", "--root"),
+}
+
+
+def test_order_cli_finds_flag_order_and_date_defects(probe_json) -> None:
+    code, data = probe_json(*FAST, target=cli_cmd("order_cli"))
+    assert code == 1
+    assert keyset(data) == ORDER_EXPECTED
+    by = {f["rule"]: f for f in data["findings"]}
+    # the before-the-subcommand form is the replay, so the finding reproduces by itself
+    argv = by["flag-order-ignored"]["argv"]
+    assert argv.index("--root") < argv.index("report")
+    assert by["crash"]["value"] == "0d"
+    assert by["bad-date-accepted"]["severity"] == "warn"  # metavar SINCE makes the guess firm
+
+
+def test_order_cli_fixed_is_clean(probe_json, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORDER_CLI_STRICT", "1")
+    code, data = probe_json(*FAST, target=cli_cmd("order_cli"))
+    assert code == 0 and data["findings"] == []
+    assert data["probes"] >= 15

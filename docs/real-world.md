@@ -23,15 +23,16 @@ What it missed, and why (each is a stated limit, not a surprise):
 
 - **String-typed options are not value-probed.** `--since 0d`, `--since 99999999999d`
   (a traceback), `--project <typo>` and `status --state <typo>` all take free text. argprobe
-  only sends bad values to options whose help says they are numbers, choices or paths.
+  0.1.0 only sent bad values to options whose help says they are numbers, choices or paths.
+  0.2.0 also probes date/age-named options (section 4); `--project` and `--state` stay out of reach.
 - **Commands that need real context.** eventwake `tail` needs a configured MCP server, so its
   plain run exits 2 and its probes were reported as *masked* (the coverage note says so).
   `init` and `run` were skipped as state-changing; `--only init` would have probed them.
 - **Short-only options** (`log -n -2`) get no negative-number probe, because `-n -1` and
   `-n=-1` mean different things to different parsers.
-- **Class not covered:** cachebreak 0.1.1's worst bug was that flags given *before* the
-  subcommand were silently overwritten by the subparser's defaults. argprobe 0.1.0 has no
-  probe for that.
+- **Class not covered (closed in 0.2.0, section 4):** cachebreak 0.1.1's worst bug was that
+  flags given *before* the subcommand were silently overwritten by the subparser's defaults.
+  argprobe 0.1.0 had no probe for that.
 - `probe --timeout -1` printed "timed out after -1s" with exit 1. That differs from the plain
   run's output, so argprobe counted it as a rejection.
 
@@ -99,7 +100,26 @@ Two causes, both fixed:
 
 That CI job now fails the build if argprobe reports anything on unauthenticated gh.
 
-## 4. Reproduce
+## 4. Re-run with 0.2.0 (2026-12-22): the two misses that were closed
+
+Runs made with the 0.2.0 working tree, `--timeout 8 --fail-on never`, default settings.
+Our releases were taken from git tags (`git archive`), not installed.
+
+| Target | New-rule findings | Notes |
+|---|---|---|
+| cachebreak v0.1.1 | `flag-order-ignored` on `list` and `summary` (`--root <missing>` before the subcommand exits 0, after it is rejected); `crash` on `list`/`summary --since 99999999999d` (OverflowError) | This is the release whose hand pass found the ordering defect; 0.1.0 of argprobe scored 0 of 5 on it. Two other findings on the same run (`--prices <missing>`) were already reported by 0.1.0 |
+| cachebreak v0.1.0 | `crash --since 99999999999d` on `list` and `summary` | `flag-order-ignored` did not fire on this tag |
+| cachebreak v0.1.2 | none | the `--since` overflow is fixed there; `--prices <missing>` is still reported (fixed in 0.1.4) |
+| cachebreak, windowmeter, eventwake, testedtree, skillcourier, localready, cardcheck, narrowpy (working trees) | 0 findings each | cachebreak planned 12 order probes and 2 date probes, windowmeter 2 date probes; the others had nothing the new rules apply to |
+| gh (unauthenticated), uv, git | no new findings | the one gh finding (`gh api --input <missing>`, info) is the same as with 0.1.0; probe counts for gh are identical (102) |
+
+What this does not show: the order probe needs the same option declared on parent and
+subcommand, and a value kind argprobe can reject. A CLI that shares a free-text option
+across levels is not compared. The date rule fires on option *names*; a `--since` that is
+really a commit ref would be reported at info severity only when its metavar does not look
+like a date (`inferred`).
+
+## 5. Reproduce
 
 ```bash
 git clone https://github.com/Prime-agentai/argprobe && cd argprobe

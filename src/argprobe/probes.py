@@ -49,6 +49,25 @@ _NEGATIVE_NAMES = re.compile(
 )
 
 
+# String options that hold a point in time or an age ("--since 7d", "--before 2024-01-01").
+# Matched on the long flag; a DATE/TIME/WHEN/DURATION metavar makes the guess firm.
+_TIME_NAME = re.compile(
+    r"^(since|until|before|after|older|newer|ago|date|within|duration|expir|valid-?(from|until)|"
+    r"(start|end|from|to)-(date|time)|(created|updated|modified|pushed)-?(at|before|after|since)?$)",
+    re.I,
+)
+_TIME_META = re.compile(r"date|time|when|duration|age|ago|period|interval|since", re.I)
+# Values that crash naive date/duration parsers but are not necessarily wrong to accept.
+_TIME_CRASH_ONLY = ("0d", "99999999999d", "9999-99-99")
+_TIME_BAD = "argprobe-not-a-date"
+
+
+def _time_like(o: Option) -> bool:
+    if o.kind != "string" or not o.long:
+        return False
+    return bool(_TIME_NAME.search(o.long.lstrip("-")))
+
+
 @dataclass
 class Settings:
     depth: int = 2
@@ -67,7 +86,7 @@ class Settings:
 class Probe:
     path: tuple[str, ...]
     argv: tuple[str, ...]
-    kind: str  # baseline | unknown | typo | value
+    kind: str  # baseline | unknown | typo | value | order
     option: Option | None = None
     value: str | None = None
     rule: str | None = None
@@ -132,7 +151,13 @@ def _is_input_path(o: Option) -> bool:
     return bool(_INPUT_WORDS.search(words)) and not _OUTPUT_WORDS.search(words) and not _NOT_INPUT.search(words)
 
 
-def plan_command(spec: CommandSpec, target: tuple[str, ...], fill: tuple[str, ...], typos: int) -> list[Probe]:
+def plan_command(
+    spec: CommandSpec,
+    target: tuple[str, ...],
+    fill: tuple[str, ...],
+    typos: int,
+    ancestors: dict[tuple[str, ...], CommandSpec] | None = None,
+) -> list[Probe]:
     base = target + spec.path
     probes = [
         Probe(spec.path, base + fill, "baseline"),
@@ -174,7 +199,53 @@ def plan_command(spec: CommandSpec, target: tuple[str, ...], fill: tuple[str, ..
             full = place(o, argv)
             if full is not None:
                 probes.append(Probe(spec.path, full, "value", o, value, rule))
+        if _time_like(o):
+            firm = bool(_TIME_META.search(o.metavar))
+            to = replace(o, inferred=not firm)
+            timed: list[tuple[str, str | None]] = [(_TIME_BAD, "bad-date-accepted")]
+            timed += [(v, None) for v in _TIME_CRASH_ONLY]
+            for tvalue, trule in timed:
+                targv = _value_argv(o, tvalue)
+                tfull = place(o, targv) if targv else None
+                if tfull is not None:
+                    probes.append(Probe(spec.path, tfull, "value", to, tvalue, trule))
+    probes.extend(_order_probes(spec, target, fill, filled, ancestors or {}))
     return probes
+
+
+def _order_probes(
+    spec: CommandSpec,
+    target: tuple[str, ...],
+    fill: tuple[str, ...],
+    filled: set[str],
+    ancestors: dict[tuple[str, ...], CommandSpec],
+) -> list[Probe]:
+    """For an option the command shares with an ancestor, the same bad value given BEFORE the
+    subcommand. If the after-form is rejected and this one is not, the subcommand's own
+    default silently overwrote it (the cachebreak 0.1.1 defect)."""
+    out: list[Probe] = []
+    own = {o.long: o for o in spec.options if o.long and o.takes_value}
+    for depth in range(len(spec.path)):
+        parent = ancestors.get(spec.path[:depth])
+        if parent is None:
+            continue
+        for po in parent.options:
+            o = own.get(po.long) if po.long else None
+            if o is None or not po.takes_value or filled & set(o.flags):
+                continue
+            cases = list(_VALUE_PROBES.get(o.kind, []))
+            if o.kind == "path" and _is_input_path(o):
+                cases.append(("argprobe-missing/nope.json", "missing-file-accepted"))
+            cases = [c for c in cases if c[1] != "negative-accepted"]
+            if not cases:
+                continue
+            value = cases[0][0]
+            argv = _value_argv(o, value)
+            if argv is None:
+                continue
+            full = target + spec.path[:depth] + argv + spec.path[depth:] + fill
+            out.append(Probe(spec.path, full, "order", o, value, "flag-order-ignored"))
+    return out
 
 
 def _outcome(run: Run, baseline: Run | None, help_text: str) -> str:
@@ -261,10 +332,13 @@ def probe_cli(target: tuple[str, ...], runner: Runner, settings: Settings) -> Re
     planned: list[Probe] = []
     per_cmd: dict[tuple[str, ...], list[Probe]] = {}
     truncated = False
+    by_path = {c.spec.path: c.spec for c in commands}
     for c in commands:
         if c.skipped:
             continue
-        ps = plan_command(c.spec, target, settings.fill.get(c.spec.path, ()), settings.typos_per_command)
+        ps = plan_command(
+            c.spec, target, settings.fill.get(c.spec.path, ()), settings.typos_per_command, by_path
+        )
         if len(planned) + len(ps) > settings.max_probes:
             truncated = True
             c.skipped = "probe budget reached (raise --max-probes)"
@@ -354,9 +428,25 @@ def _judge_command(c: CommandResult, ps: list[Probe], runner: Runner, pool: Thre
     runs = list(pool.map(lambda p: runner.run(p.argv), rest))
     c.probes = 2 + len(rest)
     hung_options: set[str] = set()
+    after_state: dict[tuple[str, str | None], str] = {}
     for probe, run in zip(rest, runs):
+        if probe.kind == "value" and probe.option:
+            after_state[(probe.option.name, probe.value)] = _outcome(run, base_run, help_text)
+    ordered = sorted(zip(rest, runs), key=lambda pr: pr[0].kind == "order")  # pairs first
+    for probe, run in ordered:
         state = _outcome(run, base_run, help_text)
         opt = probe.option
+        if probe.kind == "order":
+            paired = after_state.get((opt.name, probe.value)) if opt else None
+            if opt and state == "accepted" and paired == "rejected" and c.baseline != "rejected":
+                detail = (
+                    f"{opt.name} {probe.value} is rejected after the subcommand but accepted before it "
+                    f"(exit {run.code}): the subcommand's default overwrote it"
+                )
+                findings.append(_finding("flag-order-ignored", opt.inferred, probe, run, detail))
+            elif state == "crash":
+                crash(probe, run)
+            continue
         inferred = bool(opt and opt.inferred)
         if state == "crash":
             crash(probe, run)
@@ -386,7 +476,7 @@ def _judge_command(c: CommandResult, ps: list[Probe], runner: Runner, pool: Thre
 
 def _finding(rule: str, downgrade: bool, probe: Probe, run: Run, detail: str, option: str | None = None) -> Finding:
     opt = option or (probe.option.name if probe.option else None)
-    value = probe.value if probe.kind in ("value", "unknown") else (probe.value if probe.kind == "typo" else None)
+    value = probe.value if probe.kind in ("value", "unknown", "typo", "order") else None
     return Finding(
         rule=rule,
         severity=severity_for(rule, downgrade),

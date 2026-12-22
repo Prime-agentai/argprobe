@@ -173,3 +173,36 @@ def test_branch_style_names_are_not_numbers() -> None:
 
     o = {x.name: x for x in parse_help("Options:\n  -H, --head string   Filter by head branch\n  --tail TAIL   x\n").options}
     assert o["--head"].kind == "string" and o["--tail"].kind == "string"
+
+
+def test_time_like_options_get_date_probes_and_crash_only_values() -> None:
+    spec = CommandSpec(
+        path=("report",),
+        options=[
+            Option(("--since",), "SINCE", "string"),
+            Option(("--before",), "TEXT", "string"),
+            Option(("--project",), "NAME", "string"),
+            Option(("--since-id",), "N", "int"),
+        ],
+    )
+    probes = plan_command(spec, ("cli",), (), typos=0)
+    rules = {(p.option.name, p.value): p.rule for p in probes if p.kind == "value" and p.option}
+    assert rules[("--since", "argprobe-not-a-date")] == "bad-date-accepted"
+    assert rules[("--since", "99999999999d")] is None  # crash-only: accepting it is not a finding
+    assert rules[("--before", "0d")] is None
+    assert not any(name == "--project" for name, _ in rules)
+    assert not any(name == "--since-id" and v == "argprobe-not-a-date" for name, v in rules)
+    firm = next(p for p in probes if p.value == "argprobe-not-a-date" and p.option and p.option.name == "--since")
+    soft = next(p for p in probes if p.value == "argprobe-not-a-date" and p.option and p.option.name == "--before")
+    assert not firm.option.inferred and soft.option.inferred  # type: ignore[union-attr]
+
+
+def test_order_probe_puts_the_shared_option_before_the_subcommand() -> None:
+    root = CommandSpec(path=(), options=[Option(("--root",), "PATH", "path"), Option(("--quiet",))])
+    sub = CommandSpec(path=("status",), options=[Option(("--root",), "PATH", "path"), Option(("--verbose",))])
+    probes = plan_command(sub, ("cli",), ("--x",), typos=0, ancestors={(): root})
+    order = [p for p in probes if p.kind == "order"]
+    assert [p.argv for p in order] == [("cli", "--root", "argprobe-missing/nope.json", "status", "--x")]
+    # nothing to compare against without an ancestor that declares the option, or when --fill sets it
+    assert not [p for p in plan_command(sub, ("cli",), (), typos=0, ancestors={}) if p.kind == "order"]
+    assert not [p for p in plan_command(sub, ("cli",), ("--root", "d"), typos=0, ancestors={(): root}) if p.kind == "order"]

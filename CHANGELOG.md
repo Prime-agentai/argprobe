@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+Two defect classes 0.1.0 listed as misses.
+
+- `bad-date-accepted` (warn): options named `--since`, `--until`, `--before`, `--after`,
+  `--older-than`, `--ago`, `--date`, `--within`, `--duration` ... that take free text get
+  `argprobe-not-a-date`. Also sent, judged for crashes only: `0d`, `99999999999d`, `9999-99-99`
+  (accepting them is not a finding; a traceback is).
+- `flag-order-ignored` (error): when a subcommand declares an option its parent also declares,
+  the same bad value is sent before the subcommand. Rejected after it but accepted before it
+  means the subcommand's default overwrote the global value (cachebreak 0.1.1's worst bug).
+  The finding's replay is the before-the-subcommand command.
+- Evidence (docs/real-world.md section 4): blind on cachebreak 0.1.1 the new probes report the
+  `--root` ordering defect and `--since 99999999999d` OverflowError (0 of 5 before); no new
+  findings on gh, uv, git, nor on current cachebreak, windowmeter, eventwake, testedtree,
+  skillcourier, localready, cardcheck, narrowpy.
+- 13 rules (was 11); 4 new tests plus a planted-defect fixture CLI (`tests/clis/order_cli.py`).
+
 ## 0.1.0 (2026-12-21)
 
 First release.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argprobe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Black-box check that a CLI rejects bad arguments loudly: unknown flags, typos, bad numbers, invalid choices, missing files, crashes and hangs. Any language, zero dependencies."
 readme = "README.md"
 license = { text = "MIT" }

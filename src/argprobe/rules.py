@@ -95,6 +95,24 @@ RULES: dict[str, Rule] = {
             generic="fail with 'no such file: <path>' before doing any work",
         ),
         _r(
+            "bad-date-accepted", "warn",
+            "A value that is not a date or duration (`argprobe-not-a-date`) for a --since/--before-style option exits 0.",
+            "The filter was dropped or defaulted, so a report for 'the last week' silently covers "
+            "everything: the agent reads an unfiltered answer as a filtered one.",
+            argparse="type=parse_when, a function that raises ArgumentTypeError on anything it cannot parse",
+            click="use a click.ParamType that calls self.fail(...) or click.DateTime(formats=[...])",
+            generic="parse the value up front, exit 2 naming the accepted forms (e.g. 7d, 2024-01-31)",
+        ),
+        _r(
+            "flag-order-ignored", "error",
+            "An option given before the subcommand is accepted although the same value is rejected after it.",
+            "The subcommand's own default silently overwrote the global value (argparse sub-parsers do this "
+            "to a shared dest), so `tool --root X status` reads the default root: the agent's flag had no effect.",
+            argparse="give the subparser's option default=argparse.SUPPRESS, or declare it on the parent only",
+            click="use a group-level option and read it through ctx.obj / ctx.parent",
+            generic="declare each option once; a value set before the subcommand must survive it",
+        ),
+        _r(
             "required-not-enforced", "error",
             "Help marks an option required, but the command exits 0 without it.",
             "The command ran with a missing input instead of saying what it needs.",
