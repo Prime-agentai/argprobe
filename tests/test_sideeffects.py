@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+import pytest
 from conftest import cli_cmd
 
 from argprobe import sidefx
@@ -63,6 +65,7 @@ def test_plan_lists_effect_probes(probe) -> None:
     assert "--dry-run" in out and "../argprobe-escape" in out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="replay lines are POSIX-quoted shell commands")
 def test_replay_of_the_dry_run_finding_reproduces_it(probe_json, tmp_path: Path) -> None:
     import subprocess
 
@@ -98,8 +101,6 @@ def test_benign_paths_are_not_meaningful() -> None:
 
 
 def test_traced_runs_do_not_see_each_other(tmp_path: Path) -> None:
-    import sys
-
     r = Runner(tmp_path)
     code = "import sys; open('f-'+sys.argv[1],'w').write('x')"
     _, a = r.run_traced((sys.executable, "-c", code, "1"))
