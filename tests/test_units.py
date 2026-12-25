@@ -80,7 +80,7 @@ def test_plan_command_shapes() -> None:
             Option(("--offset",), "N", "int"),
         ],
     )
-    probes = plan_command(spec, ("cli",), ("x",), typos=2)
+    probes = plan_command(spec, ("cli",), ("x",), typos=2, effects=False)
     argvs = [p.argv for p in probes]
     assert argvs[0] == ("cli", "search", "x")
     assert argvs[1] == ("cli", "search", UNKNOWN_FLAG, "x")
@@ -206,3 +206,34 @@ def test_order_probe_puts_the_shared_option_before_the_subcommand() -> None:
     # nothing to compare against without an ancestor that declares the option, or when --fill sets it
     assert not [p for p in plan_command(sub, ("cli",), (), typos=0, ancestors={}) if p.kind == "order"]
     assert not [p for p in plan_command(sub, ("cli",), ("--root", "d"), typos=0, ancestors={(): root}) if p.kind == "order"]
+
+
+def test_plan_command_effect_probes() -> None:
+    spec = CommandSpec(
+        path=("save",),
+        options=[
+            Option(("--dry-run",), "", "flag"),
+            Option(("--name",), "NAME", "string"),
+            Option(("--out",), "FILE", "path"),
+            Option(("--note",), "TEXT", "string"),
+        ],
+    )
+    effects = [p for p in plan_command(spec, ("cli",), (), typos=0) if p.kind == "effect"]
+    assert [p.rule for p in effects] == ["dry-run-wrote", "name-benign", "name-escapes", "name-slash"]
+    assert effects[0].argv == ("cli", "save", "--dry-run")
+    assert effects[2].argv == ("cli", "save", "--name", "../argprobe-escape")
+    # --fill keeps working: a dry run that needs a positional gets it
+    filled = plan_command(spec, ("cli",), ("x",), typos=0)
+    assert ("cli", "save", "--dry-run", "x") in [p.argv for p in filled]
+
+
+def test_map_paths_leaves_module_and_directory_words_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "eventwake").mkdir()  # a checkout folder that shares its name with the module
+    (tmp_path / "tool.py").write_text("")
+    (tmp_path / "pkg").mkdir()
+    monkeypatch.chdir(tmp_path)
+    r = Runner(tmp_path / "scratch")
+    r.map_paths(("python3", "-m", "eventwake", "tool.py", "pkg/x", "eventwake"))
+    assert r.path_map == {"tool.py": str(tmp_path / "tool.py")}  # file mapped; module, bare dir word, missing path not
+    r.map_paths(("python3", "-m", "eventwake", "./pkg"))
+    assert r.path_map["./pkg"] == str((tmp_path / "pkg").resolve()) or r.path_map["./pkg"].endswith("pkg")

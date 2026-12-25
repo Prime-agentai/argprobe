@@ -119,7 +119,25 @@ across levels is not compared. The date rule fires on option *names*; a `--since
 really a commit ref would be reported at info severity only when its metavar does not look
 like a date (`inferred`).
 
-## 5. Reproduce
+## 5. Side-effect probes (0.3.0, 2026-12-25)
+
+What was run, and what it shows. This section is about false positives and mechanism; it does
+not contain a real lying `--dry-run` found in the wild.
+
+| Target | Result |
+|---|---|
+| `tests/clis/effects_cli.py` (planted) | `dry-run-wrote` on `stage` (`cwd/state.json` created), none on the honest `preview`; `name-escapes` on `template --name` (lands one directory above `templates/`) plus a `crash` for `argprobe-a/b`; none on `template-safe`; the strict twin (`EFFECTS_CLI_STRICT=1`) reports neither rule |
+| `agent-approval-gate/install.py --dry-run` (its docstring promises "nothing written") | probed with `--only . --include-risky`: 0 findings, the dry run wrote nothing |
+| eventwake `run --dry-run`, skillcourier `add --dry-run` | 0 findings; both commands exit 2 without arguments, so the probe is masked until `--fill` supplies them (skillcourier was probed with `--fill 'add=https://example.invalid/x'`) |
+| git, uv, gh (unauthenticated) at depth 2 | 0 findings in total on uv and git, the same 1 info (`gh api --input <missing>`) on gh as in section 4 |
+
+Not shown: obra/personal-agent-tooling#2 and simonw/llm#2084 were **not** reproduced. The first is a Go
+program and there is no Go toolchain on this machine; the second needs an installed `llm` with
+a templates directory. Both claims come from the issue text read on 2026-12-21/22.
+Running the 0.3 probes also exposed an argprobe bug (`-m eventwake` rewritten into a path when
+a folder of that name existed), fixed in the same release.
+
+## 6. Reproduce
 
 ```bash
 git clone https://github.com/Prime-agentai/argprobe && cd argprobe

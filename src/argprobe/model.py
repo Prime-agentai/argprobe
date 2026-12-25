@@ -78,6 +78,15 @@ class Run:
 
 
 @dataclass(frozen=True)
+class Change:
+    """One difference in the scratch tree between before and after a run."""
+
+    path: str  # relative to the traced root, '/' separated: cwd/x.json, home/.config/t/a.yaml
+    how: str  # created | modified | deleted
+    is_dir: bool = False
+
+
+@dataclass(frozen=True)
 class Finding:
     rule: str
     severity: str

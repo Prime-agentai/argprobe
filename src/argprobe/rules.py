@@ -113,6 +113,26 @@ RULES: dict[str, Rule] = {
             generic="declare each option once; a value set before the subcommand must survive it",
         ),
         _r(
+            "dry-run-wrote", "error",
+            "A command run with its --dry-run flag created, changed or deleted files.",
+            "Agents are told to preview first and trust the answer. A preview that writes is "
+            "worse than none: the agent believes nothing happened (obra/personal-agent-tooling#2: "
+            "`config set ... --dry-run` returned ok and wrote config.json).",
+            argparse="return before the first write when args.dry_run; test it with a before/after tree diff",
+            click="check ctx.params['dry_run'] in the one function that writes, not at each call site",
+            generic="route every write through one helper that is a no-op under --dry-run",
+        ),
+        _r(
+            "name-escapes", "warn",
+            "A name option given `../argprobe-escape` wrote its file outside the directory where an "
+            "ordinary name lands.",
+            "A name chosen by an agent (or by text an agent read) should never pick the directory "
+            "(simonw/llm#2084: `--save ../escape` wrote one level above the templates folder).",
+            argparse="type=safe_name, a function that rejects '/', a backslash and '..' with ArgumentTypeError",
+            click="use a click.ParamType that rejects path separators and '..'",
+            generic="allow only [A-Za-z0-9._-] in names, or resolve the final path and check it is inside the directory",
+        ),
+        _r(
             "required-not-enforced", "error",
             "Help marks an option required, but the command exits 0 without it.",
             "The command ran with a missing input instead of saying what it needs.",

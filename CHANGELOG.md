@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 (2026-12-25)
+
+Side-effect probes: argprobe now diffs a scratch tree around a run, not only its exit code.
+
+- `dry-run-wrote` (error): a command run with `--dry-run` / `--dryrun` / `--simulate` / `--no-act`
+  / `--noop` that creates, modifies or deletes a file in its private cwd or HOME. Only
+  empty-directory creation is downgraded to warn; bytecode and `~/.cache` are ignored.
+  (obra/personal-agent-tooling#2: `config set ... --dry-run` returned ok and wrote config.json.)
+- `name-escapes` (warn): `--save ../argprobe-escape` and its siblings (`--name`, `--slug`,
+  `--label`, `--profile`, `--template`, `--alias`, `--filename`, `--id`) judged against where
+  `--save argprobe-ok` lands; reported only when the ordinary name wrote a file and the escape
+  wrote somewhere else. `argprobe-a/b` is judged for crashes. (simonw/llm#2084.)
+- `Runner.run_traced`: one fresh cwd and HOME per call, safe in parallel. `--no-side-effects` turns
+  both probes off; they are also off with `--cwd`.
+- Fix: a bare word that only matched a directory in the current folder was rewritten into an
+  absolute path (`python3 -m eventwake` from a checkout containing `eventwake/` failed with
+  "No module named /abs/path/eventwake"). Words after `-m`/`-c` and bare directory names are
+  now left alone.
+- 15 rules (was 13); planted-defect fixture `tests/clis/effects_cli.py` with a strict twin; 12 new tests.
+
 ## 0.2.0 (2026-12-22)
 
 Two defect classes 0.1.0 listed as misses.

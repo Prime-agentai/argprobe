@@ -95,7 +95,28 @@ rejection proves nothing. argprobe reports those probes as **masked** and tells 
 | `unknown-flag-unnamed` | warn | the error for an unknown flag does not name the flag |
 | `bad-date-accepted` | warn | a non-date for a `--since`/`--before`-style option exits 0 |
 | `flag-order-ignored` | error | an option given before the subcommand is accepted, but rejected after it (the subcommand's default overwrote it) |
+| `dry-run-wrote` | error | a command run with `--dry-run` created, changed or deleted a file in its scratch cwd/HOME (a dry run that only creates empty directories is warn) |
+| `name-escapes` | warn | `--save ../argprobe-escape` (or `--name`, `--slug`, `--template` ...) wrote outside the directory where `--save argprobe-ok` writes |
 | `negative-accepted` | info | `-1` for a count/limit/timeout-style option exits 0 |
+
+### Side-effect probes (0.3)
+
+Two rules look at what a run *changed*, not only how it exited. Each of these probes runs in
+its own private cwd and HOME and the tree is compared before and after, so parallel probes
+cannot blame each other.
+- `dry-run-wrote`: every command that declares `--dry-run` (or `--dryrun`, `--simulate`,
+  `--no-act`, `--noop`) is run with it. Any file created, modified or deleted is a finding;
+  bytecode and `~/.cache` are ignored. The command still has to get past its own required
+  arguments, so use `--fill`, or the probe finds nothing and the command shows as masked.
+- `name-escapes`: for string options named `--save`, `--name`, `--slug`, `--label`,
+  `--profile`, `--template`, `--alias`, `--filename` or `--id`, argprobe writes once with
+  `argprobe-ok` and once with `../argprobe-escape`. Only if the first run wrote a file (so the
+  directory is known) and the second landed in a different directory is it reported. A third run
+  with `argprobe-a/b` is judged for crashes only.
+- Neither runs with `--cwd` (your real directory would be the "scratch" tree) or
+  `--no-side-effects`. With `--real-home` only the cwd is watched.
+- Commands named like `deploy` or `sync` are still skipped unless you pass `--only` or
+  `--include-risky`: a dry run that lies is the one that would really run.
 
 A finding is reported one severity lower in two cases:
 - the option's type was guessed from its name (`--limit LIMIT`) rather than declared
@@ -135,6 +156,7 @@ Exit codes:
 | `--depth N`, `--max-commands N`, `--max-probes N` | bound the walk |
 | `--timeout S`, `--jobs N` | per-probe timeout (default 10 s), parallelism (default 4) |
 | `--cwd DIR`, `--real-home` | run in a real directory / with your real HOME (default: scratch for both) |
+| `--no-side-effects` | skip the `--dry-run` and name-escape probes |
 | `--include-risky` | also probe leaves named like `delete`, `deploy`, `publish`, `run`, `init` |
 | `--plan` | read `--help` and print every probe without running any |
 | `--json`, `--format markdown`, `--fail-on`, `--ignore RULE` | output and gating |
@@ -167,6 +189,7 @@ systems. `--plan` shows exactly what would run.
 
 ## Roadmap
 
+- Dry-run probes for Go and Node CLIs we have not built yet (the obra/personal-agent-tooling#2 reproduction needs the Go binary).
 - Short-option negative probes using the parser style to pick `-n-1` vs `-n -1`.
 - `argprobe.toml` for per-command fills and ignores, and a reusable GitHub Action.
 - An AXI conformance profile (structured errors, no prompts, exit codes) for the AXI catalog.

@@ -9,9 +9,10 @@ from dataclasses import dataclass, field, replace
 
 from . import classify
 from .helpparse import parse_help
-from .model import CommandSpec, Finding, Option, Run
+from .model import Change, CommandSpec, Finding, Option, Run
 from .rules import severity_for
 from .runner import Runner
+from .sidefx import meaningful, parent
 
 UNKNOWN_FLAG = "--argprobe-no-such-flag"
 BAD_CHOICE = "argprobe-not-a-choice"
@@ -62,6 +63,15 @@ _TIME_CRASH_ONLY = ("0d", "99999999999d", "9999-99-99")
 _TIME_BAD = "argprobe-not-a-date"
 
 
+# Side-effect probes. A preview flag must leave the tree alone; a name option must not pick the
+# directory. Both are judged by diffing a private scratch tree around one run (Runner.run_traced).
+_DRY_FLAGS = ("--dry-run", "--dryrun", "--dry_run", "--simulate", "--no-act", "--noop", "--no-op")
+_NAME_OPTION = re.compile(r"^--(save|name|slug|label|profile|template|alias|filename|file-name|id)$", re.I)
+NAME_OK = "argprobe-ok"
+NAME_ESCAPE = "../argprobe-escape"
+NAME_SLASH = "argprobe-a/b"
+
+
 def _time_like(o: Option) -> bool:
     if o.kind != "string" or not o.long:
         return False
@@ -80,13 +90,14 @@ class Settings:
     skip: list[tuple[str, ...]] = field(default_factory=list)
     fill: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict)
     plan_only: bool = False
+    side_effects: bool = True
 
 
 @dataclass(frozen=True)
 class Probe:
     path: tuple[str, ...]
     argv: tuple[str, ...]
-    kind: str  # baseline | unknown | typo | value | order
+    kind: str  # baseline | unknown | typo | value | order | effect
     option: Option | None = None
     value: str | None = None
     rule: str | None = None
@@ -157,6 +168,7 @@ def plan_command(
     fill: tuple[str, ...],
     typos: int,
     ancestors: dict[tuple[str, ...], CommandSpec] | None = None,
+    effects: bool = True,
 ) -> list[Probe]:
     base = target + spec.path
     probes = [
@@ -210,7 +222,29 @@ def plan_command(
                 if tfull is not None:
                     probes.append(Probe(spec.path, tfull, "value", to, tvalue, trule))
     probes.extend(_order_probes(spec, target, fill, filled, ancestors or {}))
+    if effects:
+        probes.extend(_effect_probes(spec, base, fill, filled))
     return probes
+
+
+def _effect_probes(spec: CommandSpec, base: tuple[str, ...], fill: tuple[str, ...], filled: set[str]) -> list[Probe]:
+    out: list[Probe] = []
+    for o in spec.options:
+        if o.kind == "flag" and o.long in _DRY_FLAGS and not filled & set(o.flags):
+            out.append(Probe(spec.path, base + (o.long,) + fill, "effect", o, None, "dry-run-wrote"))
+    for o in spec.options:
+        if o.kind != "string" or not o.long or not _NAME_OPTION.match(o.long) or _is_input_path(o):
+            continue
+        place_after = bool(filled & set(o.flags))
+        if place_after and "--" in fill:
+            continue
+        for value, rule in ((NAME_OK, "name-benign"), (NAME_ESCAPE, "name-escapes"), (NAME_SLASH, "name-slash")):
+            argv = _value_argv(o, value)
+            if argv is None:
+                continue
+            full = base + fill + argv if place_after else base + argv + fill
+            out.append(Probe(spec.path, full, "effect", o, value, rule))
+    return out
 
 
 def _order_probes(
@@ -337,7 +371,7 @@ def probe_cli(target: tuple[str, ...], runner: Runner, settings: Settings) -> Re
         if c.skipped:
             continue
         ps = plan_command(
-            c.spec, target, settings.fill.get(c.spec.path, ()), settings.typos_per_command, by_path
+            c.spec, target, settings.fill.get(c.spec.path, ()), settings.typos_per_command, by_path, settings.side_effects
         )
         if len(planned) + len(ps) > settings.max_probes:
             truncated = True
@@ -422,11 +456,12 @@ def _judge_command(c: CommandResult, ps: list[Probe], runner: Runner, pool: Thre
         # the other problem (a missing subcommand or positional), not our flag.
         findings.append(_finding("unknown-flag-unnamed", False, ps[1], unknown_run, f"error text: {classify.first_line(unknown_run.out)!r}"))
 
-    rest = ps[2:]
+    rest = [p for p in ps[2:] if p.kind != "effect"]
+    effect_ps = [p for p in ps[2:] if p.kind == "effect"]
     if unknown_state in ("accepted", "help"):
         rest = [p for p in rest if p.kind != "typo"]  # same defect, already reported once
     runs = list(pool.map(lambda p: runner.run(p.argv), rest))
-    c.probes = 2 + len(rest)
+    c.probes = 2 + len(rest) + len(effect_ps)
     hung_options: set[str] = set()
     after_state: dict[tuple[str, str | None], str] = {}
     for probe, run in zip(rest, runs):
@@ -466,6 +501,24 @@ def _judge_command(c: CommandResult, ps: list[Probe], runner: Runner, pool: Thre
             findings.append(_finding(probe.rule, weaker, probe, run, detail))
         elif state == "rejected" and c.baseline == "rejected":
             c.masked += 1
+    traced = list(pool.map(lambda p: runner.run_traced(p.argv), effect_ps))
+    named: dict[str, dict[str, tuple[Probe, Run, list[Change]]]] = {}
+    for probe, (run, changes) in zip(effect_ps, traced):
+        if run.launch_error:
+            continue
+        if _outcome(run, base_run, help_text) == "crash":
+            crash(probe, run)
+        if probe.rule == "dry-run-wrote":
+            real = meaningful(changes)
+            if real:
+                only_dirs = all(ch.is_dir for ch in real)
+                findings.append(_finding("dry-run-wrote", only_dirs, probe, run, _dry_detail(run, real)))
+        elif probe.option and probe.rule:
+            named.setdefault(probe.option.name, {})[probe.rule] = (probe, run, changes)
+    for group in named.values():
+        found = _escape_finding(group)
+        if found:
+            findings.append(found)
     for key, f in crash_by_key.items():
         more = crash_values[key]
         if more:
@@ -474,9 +527,43 @@ def _judge_command(c: CommandResult, ps: list[Probe], runner: Runner, pool: Thre
     return findings
 
 
+def _written(changes: list[Change], marker: str) -> list[Change]:
+    return [
+        ch for ch in meaningful(changes)
+        if not ch.is_dir and ch.how in ("created", "modified") and marker in ch.path.rsplit("/", 1)[-1]
+    ]
+
+
+def _dry_detail(run: Run, changes: list[Change]) -> str:
+    shown = ", ".join(f"{ch.path} ({ch.how})" for ch in changes[:3])
+    more = f" and {len(changes) - 3} more" if len(changes) > 3 else ""
+    flag = "" if run.code == 0 else f" (exit {run.code})"
+    return f"the dry run changed the scratch tree{flag}: {shown}{more}"
+
+
+def _escape_finding(group: dict[str, tuple[Probe, Run, list[Change]]]) -> Finding | None:
+    """Compare where an ordinary name lands with where a ../ name lands. Without a file for
+    the ordinary name the command did not write (or needs --fill): no verdict."""
+    if "name-benign" not in group or "name-escapes" not in group:
+        return None
+    ok_dirs = {parent(ch.path) for ch in _written(group["name-benign"][2], NAME_OK)}
+    if not ok_dirs:
+        return None
+    probe, run, changes = group["name-escapes"]
+    outside = [ch for ch in _written(changes, "argprobe-escape") if parent(ch.path) not in ok_dirs]
+    if not outside or probe.option is None:
+        return None
+    where = sorted(ok_dirs)[0]
+    detail = (
+        f"{probe.option.name} {NAME_ESCAPE} wrote {outside[0].path}, outside {where}/ "
+        f"where {probe.option.name} {NAME_OK} writes"
+    )
+    return _finding("name-escapes", False, probe, run, detail)
+
+
 def _finding(rule: str, downgrade: bool, probe: Probe, run: Run, detail: str, option: str | None = None) -> Finding:
     opt = option or (probe.option.name if probe.option else None)
-    value = probe.value if probe.kind in ("value", "unknown", "typo", "order") else None
+    value = probe.value if probe.kind in ("value", "unknown", "typo", "order", "effect") else None
     return Finding(
         rule=rule,
         severity=severity_for(rule, downgrade),

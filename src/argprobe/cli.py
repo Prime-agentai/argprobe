@@ -117,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--jobs", type=_positive_int, default=4, metavar="N", help="probes run in parallel (default 4)")
     r.add_argument("--cwd", type=_existing_dir, metavar="DIR", help="run probes in DIR instead of an empty scratch directory")
     r.add_argument("--real-home", action="store_true", help="keep your HOME and XDG dirs (default: a scratch HOME, so ignored flags cannot rewrite your config)")
+    r.add_argument("--no-side-effects", action="store_true", help="skip the probes that diff a scratch tree (--dry-run writes, names that escape their directory)")
     r.add_argument("--plan", action="store_true", help="read --help and print the probes without running them")
     o = p.add_argument_group("output and CI")
     o.add_argument("--format", choices=["text", "json", "markdown"], default="text", help="report format (default text)")
@@ -166,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         skip=[_path_words(s) for s in args.skip if _path_words(s)],
         fill=dict(args.fill),
         plan_only=args.plan,
+        side_effects=not args.no_side_effects and not args.cwd,
     )
     with tempfile.TemporaryDirectory(prefix="argprobe-") as tmp:
         runner = Runner(Path(tmp), timeout=args.timeout, isolate_home=not args.real_home)
